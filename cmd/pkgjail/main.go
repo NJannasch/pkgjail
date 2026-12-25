@@ -18,8 +18,9 @@ import (
 	"github.com/NJannasch/pkgjail/internal/sandbox"
 )
 
+var version = "0.1.0"
+
 const (
-	version        = "0.1.0"
 	childConfigEnv = "_PKGJAIL_CHILD_CONFIG"
 )
 

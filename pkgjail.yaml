@@ -1,0 +1,6 @@
+# pkgjail.yaml — example project config (auto-discovered in CWD)
+# Allows `go build` VCS stamping (`git status`) to read git config read-only.
+allow_ro:
+  - /etc/gitconfig
+  - ~/.gitconfig
+  - ~/.config/git
