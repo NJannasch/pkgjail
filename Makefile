@@ -7,7 +7,7 @@ test:
 	go test -v ./...
 
 install: build
-	install -Dm755 pkgjail $(HOME)/.local/bin/pkgjail
+	install -Dm755 pkgjail "$(HOME)/.local/bin/pkgjail"
 
 clean:
 	rm -f pkgjail

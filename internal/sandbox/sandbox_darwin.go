@@ -52,6 +52,7 @@ func ExecSandboxed(cfg Config, argv []string, env []string) error {
 		ReadWritePaths:    resolveDarwinPaths(cfg.ReadWritePaths),
 		EnforceTCP:        cfg.EnforceTCP,
 		AllowConnectPorts: cfg.AllowConnectPorts,
+		AllowListenPorts:  cfg.AllowListenPorts,
 		BlockUDP:          cfg.BlockUDP,
 	}
 

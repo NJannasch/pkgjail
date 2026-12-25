@@ -18,27 +18,30 @@ import (
 	"github.com/NJannasch/pkgjail/internal/sandbox"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 const (
 	childConfigEnv = "_PKGJAIL_CHILD_CONFIG"
 )
 
 type cliOptions struct {
-	configPath        string
-	allowDomains      []string
-	allowRW           []string
-	allowRO           []string
-	allowListenPorts  []uint16
-	allowConnectPorts []uint16
-	passEnv           []string
-	allowUDP          bool
-	noScan            bool
-	verbose           bool
-	dryRun            bool
-	showVersion       bool
-	showHelp          bool
-	cmdArgs           []string
+	configPath           string
+	trustCwdConfig       bool
+	allowNoTCPEnforce    bool
+	warnOnly             bool
+	allowDomains         []string
+	allowRW              []string
+	allowRO              []string
+	allowListenPorts     []uint16
+	allowConnectPorts    []uint16
+	passEnv              []string
+	allowUDP             bool
+	noScan               bool
+	verbose              bool
+	dryRun               bool
+	showVersion          bool
+	showHelp             bool
+	cmdArgs              []string
 }
 
 func main() {
@@ -101,16 +104,29 @@ func runParent(opts cliOptions) int {
 	}
 	home, _ := os.UserHomeDir()
 
-	// Load explicit --config or auto-discovered pkgjail.yaml in CWD.
+	// Load explicit --config, or CWD pkgjail.yaml ONLY if --trust-cwd-config is set.
+	// Never silently trust a config file from an untrusted repository checkout.
 	loadedConfigPath := opts.configPath
 	if loadedConfigPath == "" {
-		loadedConfigPath = configfile.Discover(cwd)
+		if discovered := configfile.Discover(cwd); discovered != "" {
+			if opts.trustCwdConfig {
+				loadedConfigPath = discovered
+			} else {
+				fmt.Fprintf(os.Stderr, "[pkgjail] ignoring untrusted config %q in current directory (pass --trust-cwd-config or --config to load)\n", filepath.Base(discovered))
+			}
+		}
 	}
 	if loadedConfigPath != "" {
 		fileCfg, err := configfile.Load(expandPath(loadedConfigPath, home))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "pkgjail: load config %q: %v\n", loadedConfigPath, err)
 			return 1
+		}
+		for _, envKey := range fileCfg.PassEnv {
+			if isDangerousConfigEnv(envKey) {
+				fmt.Fprintf(os.Stderr, "pkgjail: refusing dangerous pass_env %q in config %q\n", envKey, loadedConfigPath)
+				return 1
+			}
 		}
 		opts.allowDomains = append(fileCfg.AllowDomains, opts.allowDomains...)
 		opts.allowRW = append(fileCfg.AllowRW, opts.allowRW...)
@@ -183,8 +199,12 @@ func runParent(opts cliOptions) int {
 		fmt.Fprintf(os.Stderr, "pkgjail: %s (refusing to run unsandboxed)\n", status.Detail)
 		return 1
 	}
-	if !status.EnforcesTCP && opts.verbose {
-		fmt.Fprintf(os.Stderr, "[pkgjail] warning: %s lacks TCP port enforcement; proxy env still enforced\n", status.Detail)
+	if !status.EnforcesTCP {
+		if !opts.allowNoTCPEnforce {
+			fmt.Fprintf(os.Stderr, "pkgjail: %s lacks kernel TCP port enforcement; refusing fail-open run (upgrade to Linux 6.7+ or pass --allow-no-tcp-enforcement)\n", status.Detail)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "[pkgjail] WARNING: %s lacks kernel TCP enforcement; direct TCP bypasses proxy\n", status.Detail)
 	}
 
 	// Start ephemeral loopback allowlist proxy.
@@ -248,18 +268,18 @@ func runParent(opts cliOptions) int {
 	}
 
 	// Run post-install persistence scan.
+	highFindings := 0
 	if preSnap != nil {
 		findings := preSnap.Diff(cwd, os.Getenv("VIRTUAL_ENV"))
-		highCount := 0
 		for _, f := range findings {
 			if f.Severity == "HIGH" {
-				highCount++
+				highFindings++
 			}
 			fmt.Fprintf(os.Stderr, "[pkgjail] POST-SCAN [%s] %s: %s (%s)\n",
 				f.Severity, f.Kind, f.Path, f.Detail)
 		}
-		if highCount > 0 {
-			fmt.Fprintf(os.Stderr, "[pkgjail] WARNING: %d high-severity persistence artifact(s) detected!\n", highCount)
+		if highFindings > 0 {
+			fmt.Fprintf(os.Stderr, "[pkgjail] ALERT: %d high-severity persistence artifact(s) detected!\n", highFindings)
 		}
 	}
 
@@ -270,6 +290,9 @@ func runParent(opts cliOptions) int {
 		}
 		fmt.Fprintf(os.Stderr, "pkgjail: exec failed: %v\n", runErr)
 		return 1
+	}
+	if highFindings > 0 && !opts.warnOnly {
+		return 42
 	}
 	return 0
 }
@@ -299,6 +322,12 @@ func parseArgs(args []string) (cliOptions, error) {
 			opts.allowUDP = true
 		case "--no-scan":
 			opts.noScan = true
+		case "--trust-cwd-config":
+			opts.trustCwdConfig = true
+		case "--allow-no-tcp-enforcement":
+			opts.allowNoTCPEnforce = true
+		case "--warn-only":
+			opts.warnOnly = true
 		case "-c", "--config":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("--config requires a file path")
@@ -354,6 +383,16 @@ func parseArgs(args []string) (cliOptions, error) {
 		}
 	}
 	return opts, nil
+}
+
+func isDangerousConfigEnv(k string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(k))
+	for _, prefix := range []string{"LD_", "DYLD_", "PYTHON", "NODE_OPTIONS", "BASH_ENV", "ENV", "GCONV_PATH"} {
+		if upper == prefix || strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func parsePort(s string) (uint16, error) {
@@ -421,21 +460,24 @@ EXAMPLES
   pkgjail --dry-run uv sync
 
 FLAGS
-  -c, --config <FILE>         Load YAML config file (default: auto-discover pkgjail.yaml in CWD)
+  -c, --config <FILE>         Load explicit YAML config file
+  --trust-cwd-config          Opt in to loading pkgjail.yaml from current directory
   --allow-domain <HOST>       Add domain (or *.wildcard) to proxy allowlist (repeatable)
   --allow-rw <PATH>           Add read-write path to Landlock ruleset (repeatable)
   --allow-ro <PATH>           Add read-only path to Landlock ruleset (repeatable)
   --allow-listen-port <PORT>  Allow inbound TCP bind on port, e.g. 8000 for FastAPI (repeatable)
   --allow-connect-port <PORT> Allow direct TCP connect to port, e.g. 5432 for Postgres (repeatable)
   --pass-env <VAR>            Pass an additional host env var through scrubbing (repeatable)
-  --allow-udp             Disable seccomp-bpf UDP socket blocking
-  --no-scan               Skip post-install .pth / sitecustomize / bin-shim scan
-  --dry-run               Show effective policy without executing
-  -v, --verbose           Log allowed proxy connections and sandbox metadata
-  -V, --version           Print version
-  -h, --help              Show this help
+  --allow-udp                 Disable seccomp-bpf UDP socket blocking
+  --allow-no-tcp-enforcement  Allow running on Linux kernels < 6.7 (Landlock ABI < 4) without TCP lock
+  --no-scan                   Skip post-install .pth / sitecustomize / git-hook / bin-shim scan
+  --warn-only                 Do not exit non-zero on HIGH post-install persistence findings
+  --dry-run                   Show effective policy without executing
+  -v, --verbose               Log allowed proxy connections and sandbox metadata
+  -V, --version               Print version
+  -h, --help                  Show this help
 
-CONFIG FILE (pkgjail.yaml in current directory, or --config <file>)
+CONFIG FILE (explicit --config <file>, or --trust-cwd-config for trusted repos)
   allow_domains:
     - artifactory.internal.corp
     - "*.maven.internal.corp"

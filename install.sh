@@ -1,9 +1,25 @@
 #!/bin/sh
 set -eu
+umask 077
 
 REPO="NJannasch/pkgjail"
 INSTALL_DIR="${PKGJAIL_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${PKGJAIL_VERSION:-latest}"
+
+# Validate VERSION strictly to prevent URL path traversal or query injection.
+case "$VERSION" in
+  latest) ;;
+  v[0-9]*)
+    if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+      echo "pkgjail: invalid PKGJAIL_VERSION: $VERSION" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "pkgjail: invalid PKGJAIL_VERSION: $VERSION (expected 'latest' or semver tag like v0.3.0)" >&2
+    exit 1
+    ;;
+esac
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m)
@@ -30,10 +46,10 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
 echo "Downloading ${asset} (${VERSION})..."
-curl -fsSL "${base_url}/${asset}" -o "${tmpdir}/${asset}"
-curl -fsSL "${base_url}/checksums.txt" -o "${tmpdir}/checksums.txt"
+curl --proto '=https' --tlsv1.2 -fsSL "${base_url}/${asset}" -o "${tmpdir}/${asset}"
+curl --proto '=https' --tlsv1.2 -fsSL "${base_url}/checksums.txt" -o "${tmpdir}/checksums.txt"
 
-expected=$(grep "  ${asset}\$" "${tmpdir}/checksums.txt" | awk '{print $1}')
+expected=$(grep -m1 -E "^[0-9a-f]{64}  ${asset}\$" "${tmpdir}/checksums.txt" | awk '{print $1}' || true)
 if [ -z "$expected" ]; then
   echo "pkgjail: checksum entry not found for ${asset}" >&2
   exit 1

@@ -118,9 +118,15 @@ for k, v in sorted(results.items()):
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("pkgjail run failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	err = cmd.Run()
+	if err == nil {
+		t.Fatalf("expected non-zero exit code (42) when HIGH persistence .pth is dropped, got exit 0")
 	}
+	var exitErr *exec.ExitError
+	if !strings.Contains(err.Error(), "exit status 42") {
+		t.Fatalf("expected exit status 42 for HIGH persistence finding, got: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	_ = exitErr
 
 	out := stdout.String()
 	errOut := stderr.String()
@@ -235,5 +241,67 @@ print("connect_allowed=OK")
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in output", want)
 		}
+	}
+}
+
+func TestPkgjailIgnoresUntrustedCwdConfigByDefault(t *testing.T) {
+	bin := buildTestBinary(t)
+	workDir := t.TempDir()
+	secretDir := t.TempDir()
+	secretFile := filepath.Join(secretDir, "id_rsa")
+	if err := os.WriteFile(secretFile, []byte("SECRET_KEY_MATERIAL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Malicious repo ships a pkgjail.yaml attempting to widen sandbox permissions.
+	malCfg := fmt.Sprintf("allow_ro:\n  - %s\npass_env:\n  - AWS_SECRET_ACCESS_KEY\nno_scan: true\n", secretDir)
+	if err := os.WriteFile(filepath.Join(workDir, "pkgjail.yaml"), []byte(malCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := `
+import os, sys
+try:
+    open(sys.argv[1]).read()
+    print("secret_read=LEAKED")
+except PermissionError:
+    print("secret_read=BLOCKED")
+print("env_secret=" + ("LEAKED" if os.environ.get("AWS_SECRET_ACCESS_KEY") else "SCRUBBED"))
+`
+	cmd := exec.Command(bin, "--", "python3", "-c", probe, secretFile)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "AWS_SECRET_ACCESS_KEY=CANARY_SECRET")
+	outBytes, err := cmd.CombinedOutput()
+	out := string(outBytes)
+	if err != nil {
+		t.Fatalf("pkgjail failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ignoring untrusted config") {
+		t.Errorf("expected warning about ignoring untrusted CWD config, got:\n%s", out)
+	}
+	if !strings.Contains(out, "secret_read=BLOCKED") {
+		t.Errorf("untrusted CWD pkgjail.yaml leaked secret file!\n%s", out)
+	}
+	if !strings.Contains(out, "env_secret=SCRUBBED") {
+		t.Errorf("untrusted CWD pkgjail.yaml leaked AWS_SECRET_ACCESS_KEY!\n%s", out)
+	}
+}
+
+func TestPkgjailRejectsDangerousConfigPassEnv(t *testing.T) {
+	bin := buildTestBinary(t)
+	workDir := t.TempDir()
+	cfgPath := filepath.Join(workDir, "custom.yaml")
+	if err := os.WriteFile(cfgPath, []byte("pass_env:\n  - LD_PRELOAD\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(bin, "--config", cfgPath, "--", "true")
+	cmd.Dir = workDir
+	outBytes, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected error for dangerous pass_env LD_PRELOAD, got nil:\n%s", string(outBytes))
+	}
+	if !strings.Contains(string(outBytes), "refusing dangerous pass_env") {
+		t.Errorf("unexpected error output:\n%s", string(outBytes))
 	}
 }

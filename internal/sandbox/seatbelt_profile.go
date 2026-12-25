@@ -33,7 +33,7 @@ func BuildSBPLProfile(cfg Config) string {
 		if p == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "(allow file-read* (subpath %q))\n", escapeSBPL(p))
+		fmt.Fprintf(&b, "(allow file-read* (subpath %s))\n", quoteSBPL(p))
 	}
 
 	// Read-write paths.
@@ -41,7 +41,7 @@ func BuildSBPLProfile(cfg Config) string {
 		if p == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "(allow file-read* file-write* (subpath %q))\n", escapeSBPL(p))
+		fmt.Fprintf(&b, "(allow file-read* file-write* (subpath %s))\n", quoteSBPL(p))
 	}
 	b.WriteString("\n")
 
@@ -67,7 +67,22 @@ func BuildSBPLProfile(cfg Config) string {
 	return b.String()
 }
 
-func escapeSBPL(s string) string {
-	// %q already escapes quotes and backslashes; normalize any control chars defensively.
-	return strings.ReplaceAll(s, "\x00", "")
+// quoteSBPL quotes a path safely for macOS SBPL without relying on Go's %q
+// escape extensions (\xNN / \uNNNN), stripping NUL and control characters.
+func quoteSBPL(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		if c == '\\' || c == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	b.WriteByte('"')
+	return b.String()
 }

@@ -6,10 +6,17 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	maxConcurrentRequests = 64
+	maxHeaderBytes        = 1 << 20 // 1 MiB
+	dialTimeout           = 15 * time.Second
 )
 
 // Stats summarizes proxy allow/block decisions during a run.
@@ -20,15 +27,19 @@ type Stats struct {
 }
 
 // Server is an ephemeral loopback HTTP/CONNECT proxy that enforces a strict
-// domain allowlist and blocks raw IP literals.
+// domain allowlist, blocks raw IP literals, validates resolved IPs against
+// private/loopback/link-local ranges (anti-DNS-rebinding SSRF), and restricts
+// CONNECT to HTTPS port 443.
 type Server struct {
 	allowDomains []string
 	verbose      bool
 	logWriter    io.Writer
 
-	ln   net.Listener
-	srv  *http.Server
-	port uint16
+	ln        net.Listener
+	srv       *http.Server
+	transport *http.Transport
+	sem       chan struct{}
+	port      uint16
 
 	mu           sync.Mutex
 	allowed      int
@@ -60,12 +71,25 @@ func Start(allowDomains []string, verbose bool, logWriter io.Writer) (*Server, e
 		verbose:      verbose,
 		logWriter:    logWriter,
 		ln:           ln,
+		sem:          make(chan struct{}, maxConcurrentRequests),
 		port:         uint16(tcpAddr.Port),
 		blockedHosts: make(map[string]int),
+	}
+	s.transport = &http.Transport{
+		DialContext:           s.dialSafe,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
 	}
 	s.srv = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 15 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	go func() {
@@ -89,6 +113,7 @@ func (s *Server) URL() string {
 func (s *Server) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	s.transport.CloseIdleConnections()
 	return s.srv.Shutdown(ctx)
 }
 
@@ -105,6 +130,70 @@ func (s *Server) Stats() Stats {
 		Blocked:      s.blocked,
 		BlockedHosts: cp,
 	}
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// isBlockedAddr rejects loopback, private, link-local (incl. 169.254.169.254),
+// CGNAT, multicast, and unspecified addresses to stop DNS-rebinding SSRF.
+func isBlockedAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return true
+	}
+	if addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		addr.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if addr.Is4() && cgnatPrefix.Contains(addr) {
+		return true
+	}
+	return false
+}
+
+// dialSafe resolves the target hostname once, rejects any private/loopback/
+// link-local IP (defeating DNS rebinding), and dials the validated IP directly.
+func (s *Server) dialSafe(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("invalid target address %q: %w", address, err)
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if net.ParseIP(host) != nil {
+		return nil, fmt.Errorf("raw IP target %q blocked", host)
+	}
+
+	resolveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	ips, err := net.DefaultResolver.LookupNetIP(resolveCtx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no IP addresses resolved for %q", host)
+	}
+	for _, ip := range ips {
+		if isBlockedAddr(ip) {
+			return nil, fmt.Errorf("resolved IP %s for %q is private/non-public (blocked)", ip, host)
+		}
+	}
+
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func (s *Server) isAllowed(hostport string) (bool, string) {
@@ -154,6 +243,14 @@ func (s *Server) recordBlocked(method, target, host string) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	default:
+		http.Error(w, "pkgjail: proxy concurrency limit exceeded", http.StatusTooManyRequests)
+		return
+	}
+
 	if r.Method == http.MethodConnect {
 		s.handleConnect(w, r)
 		return
@@ -166,6 +263,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(target, ":") {
 		target += ":443"
 	}
+	_, port, err := net.SplitHostPort(target)
+	if err != nil || port != "443" {
+		s.recordBlocked("CONNECT", target, target)
+		http.Error(w, "pkgjail: CONNECT allowed only to port 443", http.StatusForbidden)
+		return
+	}
 	ok, host := s.isAllowed(target)
 	if !ok {
 		s.recordBlocked("CONNECT", target, host)
@@ -173,8 +276,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upstream, err := net.DialTimeout("tcp", target, 15*time.Second)
+	upstream, err := s.dialSafe(r.Context(), "tcp", target)
 	if err != nil {
+		if strings.Contains(err.Error(), "private/non-public") || strings.Contains(err.Error(), "raw IP") {
+			s.recordBlocked("CONNECT", target, host)
+			http.Error(w, "pkgjail: "+err.Error(), http.StatusForbidden)
+			return
+		}
 		http.Error(w, fmt.Sprintf("pkgjail: upstream dial failed: %v", err), http.StatusBadGateway)
 		return
 	}
@@ -215,7 +323,24 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	_ = clientConn.Close()
 }
 
+var hopByHopHeaders = []string{
+	"Connection",
+	"Keep-Alive",
+	"Proxy-Authenticate",
+	"Proxy-Authorization",
+	"Proxy-Connection",
+	"Te",
+	"Trailer",
+	"Transfer-Encoding",
+	"Upgrade",
+}
+
 func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Host != "" && r.Host != "" && !strings.EqualFold(r.URL.Host, r.Host) {
+		s.recordBlocked(r.Method, r.URL.Host, r.Host)
+		http.Error(w, "pkgjail: mismatched Host and request-target", http.StatusBadRequest)
+		return
+	}
 	host := r.URL.Host
 	if host == "" {
 		host = r.Host
@@ -230,10 +355,17 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
-	outReq.Header.Del("Proxy-Connection")
+	for _, h := range hopByHopHeaders {
+		outReq.Header.Del(h)
+	}
 
-	resp, err := http.DefaultTransport.RoundTrip(outReq)
+	resp, err := s.transport.RoundTrip(outReq)
 	if err != nil {
+		if strings.Contains(err.Error(), "private/non-public") || strings.Contains(err.Error(), "raw IP") {
+			s.recordBlocked(r.Method, host, cleanHost)
+			http.Error(w, "pkgjail: "+err.Error(), http.StatusForbidden)
+			return
+		}
 		http.Error(w, fmt.Sprintf("pkgjail: upstream request failed: %v", err), http.StatusBadGateway)
 		return
 	}

@@ -95,9 +95,9 @@ pkgjail \
   -- uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-### Config File (`pkgjail.yaml` or `--config`)
+### Config File (`--config` or `--trust-cwd-config`)
 
-For private Artifactory/Nexus mirrors, Maven, prebuilt binary downloads (`esbuild`, `sharp`, `playwright`), or team-wide policies, drop a **`pkgjail.yaml`** in your project root (auto-discovered) or pass **`--config /path/to/policy.yaml`**:
+For private Artifactory/Nexus mirrors, Maven, prebuilt binary downloads (`esbuild`, `sharp`, `playwright`), or team-wide policies, pass **`--config /path/to/policy.yaml`** (or opt into a trusted project-local `pkgjail.yaml` with **`--trust-cwd-config`** — untrusted repo configs in the current directory are ignored by default):
 
 ```yaml
 # pkgjail.yaml
@@ -121,10 +121,10 @@ pass_env:
 ```
 
 ```bash
-# Auto-loads ./pkgjail.yaml
-pkgjail uv sync
+# Explicitly trust a project-local ./pkgjail.yaml in a trusted repo
+pkgjail --trust-cwd-config uv sync
 
-# Or point to a shared company/team config file
+# Or point to a shared company/team config file (recommended)
 pkgjail --config ~/.config/pkgjail/artifactory.yaml mvn test
 ```
 
@@ -134,7 +134,7 @@ Pin the composite GitHub Action by commit SHA (it installs the SHA256-verified b
 
 ```yaml
 - name: Install dependencies (sandboxed)
-  uses: NJannasch/pkgjail@v0.2.0 # pin to commit SHA in production
+  uses: NJannasch/pkgjail@v0.3.0 # pin to commit SHA in production
   with:
     run: uv sync   # or: npm ci / cargo fetch --locked / go mod download
 ```
@@ -142,7 +142,7 @@ Pin the composite GitHub Action by commit SHA (it installs the SHA256-verified b
 Or omit `run:` to just put `pkgjail` onto `PATH` for subsequent steps:
 
 ```yaml
-- uses: NJannasch/pkgjail@v0.2.0 # pin to commit SHA in production
+- uses: NJannasch/pkgjail@v0.3.0 # pin to commit SHA in production
 - run: pkgjail npm ci
 ```
 

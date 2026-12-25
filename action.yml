@@ -8,7 +8,7 @@ inputs:
   version:
     description: "pkgjail release tag to install (pinned to this action's release by default; set 'latest' to float)"
     required: false
-    default: "v0.2.0"
+    default: "v0.3.0"
   run:
     description: "Optional command to execute inside pkgjail (if omitted, pkgjail is only added to PATH)"
     required: false
@@ -43,4 +43,15 @@ runs:
         PKGJAIL_ARGS: ${{ inputs.args }}
         PKGJAIL_RUN: ${{ inputs.run }}
       run: |
-        eval "\"\${PKGJAIL_BIN}\" ${PKGJAIL_ARGS} -- ${PKGJAIL_RUN}"
+        set -euo pipefail
+        args_arr=()
+        if [ -n "${PKGJAIL_ARGS}" ]; then
+          read -r -a args_arr <<< "${PKGJAIL_ARGS}"
+        fi
+        run_arr=()
+        read -r -a run_arr <<< "${PKGJAIL_RUN}"
+        if [ "${#run_arr[@]}" -eq 0 ]; then
+          echo "pkgjail action: empty run command" >&2
+          exit 1
+        fi
+        exec "${PKGJAIL_BIN}" "${args_arr[@]}" -- "${run_arr[@]}"
