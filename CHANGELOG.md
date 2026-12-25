@@ -2,6 +2,14 @@
 
 All notable changes to `pkgjail` are documented in this file.
 
+## [0.2.0] - 2026-12-25
+
+### Added
+- **Composite GitHub Action (`action.yml`):** Installs a SHA256-verified, version-pinned `pkgjail` binary (using the checked-in `install.sh`, defaulting to `v0.2.0`) and optionally runs a command inside `pkgjail`.
+- **Built-in `go` preset:** Allows `proxy.golang.org` + `sum.golang.org`, `~/go/pkg/mod`, and `~/.cache/go-build` (plus `GOPATH`/`GOMODCACHE`/`GOCACHE`/`GOTOOLCHAIN` in env allowlist).
+- **Example `pkgjail.yaml`:** Added read-only gitconfig allowlist in the repo root so `go build` VCS stamping works out of the box.
+- **Release version stamping:** `release.yml` injects `-X main.version=<tag>` at build time.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

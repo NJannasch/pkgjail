@@ -130,11 +130,20 @@ pkgjail --config ~/.config/pkgjail/artifactory.yaml mvn test
 
 ### Use in GitHub Actions / CI
 
+Pin the composite GitHub Action by commit SHA (it installs the SHA256-verified binary pinned to that release via the checked-in `install.sh`):
+
 ```yaml
 - name: Install dependencies (sandboxed)
-  run: |
-    curl -fsSL https://raw.githubusercontent.com/NJannasch/pkgjail/main/install.sh | sh
-    ~/.local/bin/pkgjail uv sync
+  uses: NJannasch/pkgjail@v0.2.0 # pin to commit SHA in production
+  with:
+    run: uv sync   # or: npm ci / cargo fetch --locked / go mod download
+```
+
+Or omit `run:` to just put `pkgjail` onto `PATH` for subsequent steps:
+
+```yaml
+- uses: NJannasch/pkgjail@v0.2.0 # pin to commit SHA in production
+- run: pkgjail npm ci
 ```
 
 ---
