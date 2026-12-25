@@ -152,3 +152,5 @@ pkgjail --config ~/.config/pkgjail/artifactory.yaml mvn test
 ## License
 
 Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) for details.
+
+**Commercial / Dual Licensing:** If you want to embed `pkgjail` in a proprietary product or wrap it into a hosted/SaaS offering without AGPL-3.0 source-disclosure obligations, please contact the author for a commercial license.
