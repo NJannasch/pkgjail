@@ -31,6 +31,10 @@ var DefaultAllowlist = []string{
 	"NPM_CONFIG_CACHE",
 	"CARGO_HOME",
 	"RUSTUP_HOME",
+	"GOPATH",
+	"GOMODCACHE",
+	"GOCACHE",
+	"GOTOOLCHAIN",
 	"SSL_CERT_FILE",
 	"SSL_CERT_DIR",
 }

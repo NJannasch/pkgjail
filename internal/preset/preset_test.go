@@ -18,6 +18,7 @@ func TestForCommandPresets(t *testing.T) {
 		{"pnpm", "pnpm", "registry.npmjs.org"},
 		{"cargo", "cargo", "crates.io"},
 		{"mvn", "maven", "repo.maven.apache.org"},
+		{"go", "go", "proxy.golang.org"},
 		{"python3", "generic", ""},
 	}
 

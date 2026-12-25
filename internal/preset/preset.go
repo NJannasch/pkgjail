@@ -177,6 +177,20 @@ func ForCommand(cmd string, home string) Preset {
 				join(".local", "bin"),
 			),
 		}
+	case "go":
+		return Preset{
+			Name:    "go",
+			Domains: []string{"proxy.golang.org", "sum.golang.org"},
+			CachePaths: nonEmpty(
+				join("go", "pkg", "mod"),
+				join(".cache", "go-build"),
+				darwinOnly(join("Library", "Caches", "go-build")),
+			),
+			ToolRO: nonEmpty(
+				join("go", "bin"),
+				join(".local", "bin"),
+			),
+		}
 	default:
 		return Preset{
 			Name:    "generic",

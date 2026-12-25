@@ -1,6 +1,6 @@
 # pkgjail
 
-**Sandbox `pip`, `uv`, `npm`, `pnpm`, `cargo` — and your Python/Node apps — without Docker, VMs, or root.**
+**Sandbox `pip`, `uv`, `npm`, `pnpm`, `cargo`, `go`, `mvn` — and your Python/Node apps — without Docker, VMs, or root.**
 
 A single ~5 MB static binary written in pure Go standard library (**0 external dependencies** in `go.mod`). Runs in **~5 ms** using native Linux Landlock + seccomp-bpf and macOS Seatbelt.
 
