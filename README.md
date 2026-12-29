@@ -1,8 +1,12 @@
 # pkgjail
 
+[![Guide](https://img.shields.io/badge/sandboxing%20guide-njannasch.dev-10b981)](https://njannasch.dev/guides/sandboxing-ai-agents-linux/)
+
 **Sandbox `pip`, `uv`, `npm`, `pnpm`, `cargo`, `go`, `mvn` — and your Python/Node apps — without Docker, VMs, or root.**
 
 A single ~5 MB static binary written in pure Go standard library (**0 external dependencies** in `go.mod`). Runs in **~5 ms** using native Linux Landlock + seccomp-bpf and macOS Seatbelt.
+
+Engineering write-ups: [Linux AI Agent Sandboxing Guide](https://njannasch.dev/guides/sandboxing-ai-agents-linux/) · [Catching PyPI Supply-Chain Attacks on a Mini PC](https://njannasch.dev/blog/catching-pypi-supply-chain-attacks-mini-pc/).
 
 ![pkgjail 4-layer architecture](docs/architecture.png)
 
